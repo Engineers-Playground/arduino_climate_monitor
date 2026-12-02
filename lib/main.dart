@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
@@ -26,6 +25,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
 
   String fileName = 'No file selected';
 
+  // Import and process the CSV file.
   Future<void> importCSV() async {
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -37,6 +37,11 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
       if (result == null) return;
 
       final file = result.files.single;
+
+      if (file.bytes == null) {
+        throw const FormatException('Unable to read file');
+      }
+
       final content = utf8.decode(file.bytes!);
       final rows = const LineSplitter().convert(content);
 
@@ -52,22 +57,32 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
         final temp = double.tryParse(columns[1].trim());
         final hum = double.tryParse(columns[2].trim());
 
+        // Skip invalid measurements and the CSV header.
         if (time == null || temp == null || hum == null) {
           continue;
         }
 
-        if (!temp.isFinite || !hum.isFinite ||
-            hum < 0 || hum > 100) {
+        if (!temp.isFinite ||
+            !hum.isFinite ||
+            hum < 0 ||
+            hum > 100) {
           continue;
         }
 
-        readings.add((time: time, temp: temp, hum: hum));
+        readings.add((
+          time: time,
+          temp: temp,
+          hum: hum,
+        ));
       }
 
       if (readings.isEmpty) {
-        throw const FormatException('No valid measurements');
+        throw const FormatException(
+          'No valid measurements found',
+        );
       }
 
+      // Sort measurements chronologically.
       readings.sort((a, b) => a.time.compareTo(b.time));
 
       final start = readings.first.time;
@@ -76,6 +91,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
 
       setState(() {
         fileName = file.name;
+
         timestamps = readings.map((r) => r.time).toList();
 
         temperature = readings.map((r) {
@@ -97,6 +113,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     }
   }
 
+  // Generate a line graph.
   Widget buildChart(
     String title,
     List<FlSpot> data,
@@ -115,7 +132,9 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                 fontWeight: FontWeight.bold,
               ),
             ),
+
             const SizedBox(height: 20),
+
             SizedBox(
               height: 230,
               child: LineChart(
@@ -126,20 +145,34 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                       isCurved: false,
                       color: color,
                       barWidth: 2,
-                      dotData: const FlDotData(show: true),
+                      dotData: const FlDotData(
+                        show: true,
+                      ),
                     ),
                   ],
+
                   titlesData: const FlTitlesData(
                     topTitles: AxisTitles(
-                      sideTitles: SideTitles(showTitles: false),
+                      sideTitles: SideTitles(
+                        showTitles: false,
+                      ),
                     ),
+
                     rightTitles: AxisTitles(
-                      sideTitles: SideTitles(showTitles: false),
+                      sideTitles: SideTitles(
+                        showTitles: false,
+                      ),
                     ),
+
                     bottomTitles: AxisTitles(
-                      axisNameWidget: Text('Elapsed time (min)'),
-                      sideTitles: SideTitles(showTitles: true),
+                      axisNameWidget: Text(
+                        'Elapsed time (min)',
+                      ),
+                      sideTitles: SideTitles(
+                        showTitles: true,
+                      ),
                     ),
+
                     leftTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
@@ -156,12 +189,14 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     );
   }
 
+  // Main application interface.
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Climate Monitor'),
       ),
+
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
@@ -170,17 +205,24 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
             icon: const Icon(Icons.upload_file),
             label: const Text('Import CSV'),
           ),
+
           const SizedBox(height: 12),
+
           Text(fileName),
+
           Text('${timestamps.length} measurements'),
+
           const SizedBox(height: 20),
+
           if (temperature.isNotEmpty) ...[
             buildChart(
               'Temperature (°C)',
               temperature,
               Colors.orange,
             ),
+
             const SizedBox(height: 16),
+
             buildChart(
               'Air humidity (%)',
               humidity,
@@ -188,7 +230,9 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
             ),
           ] else
             const Center(
-              child: Text('Import a CSV file to begin.'),
+              child: Text(
+                'Import a CSV file to begin.',
+              ),
             ),
         ],
       ),
