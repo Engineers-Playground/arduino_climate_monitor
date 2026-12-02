@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:fl_chart/fl_chart.dart';
@@ -20,6 +21,10 @@ class ClimateMonitor extends StatefulWidget {
 }
 
 class _ClimateMonitorState extends State<ClimateMonitor> {
+  // Default language: Russian.
+  bool isRussian = true;
+
+  // Measurement data.
   List<FlSpot> temperature = [];
   List<FlSpot> humidity = [];
   List<FlSpot> frescoTemperature = [];
@@ -28,9 +33,15 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
 
   List<DateTime> timestamps = [];
 
-  String fileName = 'No file selected';
+  String? fileName;
+  int skippedRows = 0;
 
-  // Calculate dew point using the Magnus formula.
+  // Language translation.
+  String tr(String russian, String english) {
+    return isRussian ? russian : english;
+  }
+
+  // Magnus formula.
   double calculateDewPoint(
     double temperature,
     double humidity,
@@ -41,12 +52,13 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     final double phi = humidity / 100;
 
     final double gamma =
-        (a * temperature) / (b + temperature) + log(phi);
+        (a * temperature) / (b + temperature) +
+            log(phi);
 
     return (b * gamma) / (a - gamma);
   }
 
-  // Import and process CSV data.
+  // Import CSV file.
   Future<void> importCSV() async {
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -60,7 +72,12 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
       final file = result.files.single;
 
       if (file.bytes == null) {
-        throw const FormatException('Unable to read file');
+        throw FormatException(
+          tr(
+            'Не удалось прочитать файл.',
+            'Unable to read the file.',
+          ),
+        );
       }
 
       final content = utf8.decode(file.bytes!);
@@ -74,10 +91,25 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
         double dew,
       })>[];
 
+      int invalidRows = 0;
+
       for (final row in rows) {
+        if (row.trim().isEmpty) continue;
+
         final columns = row.split(',');
 
-        if (columns.length != 4) continue;
+        // Skip CSV header.
+        if (columns.first
+            .replaceAll('\uFEFF', '')
+            .trim()
+            .toLowerCase() == 'timestamp') {
+          continue;
+        }
+
+        if (columns.length != 4) {
+          invalidRows++;
+          continue;
+        }
 
         final time =
             DateTime.tryParse(columns[0].trim());
@@ -91,11 +123,12 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
         final fresco =
             double.tryParse(columns[3].trim());
 
-        // Skip invalid rows and the CSV header.
+        // Validate measurements.
         if (time == null ||
             temp == null ||
             hum == null ||
             fresco == null) {
+          invalidRows++;
           continue;
         }
 
@@ -104,12 +137,16 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
             !fresco.isFinite ||
             hum <= 0 ||
             hum > 100) {
+          invalidRows++;
           continue;
         }
 
         final dew = calculateDewPoint(temp, hum);
 
-        if (!dew.isFinite) continue;
+        if (!dew.isFinite) {
+          invalidRows++;
+          continue;
+        }
 
         readings.add((
           time: time,
@@ -121,14 +158,20 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
       }
 
       if (readings.isEmpty) {
-        throw const FormatException(
-          'No valid measurements found. '
-          'CSV must contain four columns.',
+        throw FormatException(
+          tr(
+            'Нет корректных измерений. '
+            'CSV должен содержать четыре столбца.',
+            'No valid measurements found. '
+            'CSV must contain four columns.',
+          ),
         );
       }
 
-      // Sort measurements chronologically.
-      readings.sort((a, b) => a.time.compareTo(b.time));
+      // Sort measurements by timestamp.
+      readings.sort(
+        (a, b) => a.time.compareTo(b.time),
+      );
 
       final start = readings.first.time;
 
@@ -136,6 +179,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
 
       setState(() {
         fileName = file.name;
+        skippedRows = invalidRows;
 
         timestamps =
             readings.map((r) => r.time).toList();
@@ -147,18 +191,28 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
         temperatureDifference = [];
 
         for (final r in readings) {
+          // Convert elapsed time to minutes.
           final x =
               r.time.difference(start).inMilliseconds /
                   60000;
 
-          temperature.add(FlSpot(x, r.temp));
+          temperature.add(
+            FlSpot(x, r.temp),
+          );
 
-          humidity.add(FlSpot(x, r.hum));
+          humidity.add(
+            FlSpot(x, r.hum),
+          );
 
-          frescoTemperature.add(FlSpot(x, r.fresco));
+          frescoTemperature.add(
+            FlSpot(x, r.fresco),
+          );
 
-          dewPoint.add(FlSpot(x, r.dew));
+          dewPoint.add(
+            FlSpot(x, r.dew),
+          );
 
+          // Fresco surface temperature - dew point.
           temperatureDifference.add(
             FlSpot(x, r.fresco - r.dew),
           );
@@ -167,9 +221,19 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     } catch (e) {
       if (!mounted) return;
 
+      final message = e is FormatException
+          ? e.message
+          : tr(
+              'Не удалось прочитать CSV-файл.',
+              'Unable to read the CSV file.',
+            );
+
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Import failed: $e'),
+          content: Text(
+            '${tr('Ошибка импорта', 'Import failed')}: '
+            '$message',
+          ),
         ),
       );
     }
@@ -185,11 +249,13 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
       color: color,
       isCurved: false,
       barWidth: 2,
-      dotData: const FlDotData(show: true),
+      dotData: const FlDotData(
+        show: true,
+      ),
     );
   }
 
-  // Create a graph legend.
+  // Graph legend.
   Widget legend(String name, Color color) {
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -200,12 +266,14 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
           color: color,
         ),
         const SizedBox(width: 8),
-        Text(name),
+        Flexible(
+          child: Text(name),
+        ),
       ],
     );
   }
 
-  // Generate a graph with one or more lines.
+  // Reusable graph widget.
   Widget buildChart(
     String title,
     List<LineChartBarData> lines, {
@@ -220,21 +288,23 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     double minY = values.reduce(min);
     double maxY = values.reduce(max);
 
-    // Include the condensation threshold in graph 4.
+    // Include zero in the condensation graph.
     if (showZeroLine) {
       minY = min(minY, 0.0);
       maxY = max(maxY, 0.0);
     }
 
-    final padding = max((maxY - minY) * 0.1, 0.2);
+    final padding =
+        max((maxY - minY) * 0.1, 0.2);
 
     final maxX = temperature.last.x;
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(16),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment:
+              CrossAxisAlignment.start,
           children: [
             Text(
               title,
@@ -244,6 +314,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
               ),
             ),
 
+            // Graph legends.
             if (legends.isNotEmpty) ...[
               const SizedBox(height: 12),
               Wrap(
@@ -270,6 +341,11 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                     show: true,
                   ),
 
+                  borderData: FlBorderData(
+                    show: true,
+                  ),
+
+                  // Condensation threshold.
                   extraLinesData: ExtraLinesData(
                     horizontalLines: [
                       if (showZeroLine)
@@ -282,6 +358,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                     ],
                   ),
 
+                  // Axis labels.
                   titlesData: FlTitlesData(
                     topTitles: const AxisTitles(
                       sideTitles: SideTitles(
@@ -296,26 +373,57 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                     ),
 
                     bottomTitles: AxisTitles(
-                      axisNameWidget: const Text(
-                        'Elapsed time (min)',
+                      axisNameSize: 24,
+                      axisNameWidget: Text(
+                        tr(
+                          'Время (мин)',
+                          'Elapsed time (min)',
+                        ),
                       ),
                       sideTitles: SideTitles(
                         showTitles: true,
                         reservedSize: 30,
-                        interval: maxX > 0 ? maxX / 5 : 1,
-                        minIncluded: false,
-                        maxIncluded: false,
+                        interval:
+                            maxX > 0 ? maxX / 5 : 1,
+                        minIncluded: true,
+                        maxIncluded: true,
+                        getTitlesWidget: (value, meta) {
+                          return Text(
+                            value.toStringAsFixed(
+                              value ==
+                                      value.roundToDouble()
+                                  ? 0
+                                  : 1,
+                            ),
+                            style: const TextStyle(
+                              fontSize: 11,
+                            ),
+                          );
+                        },
                       ),
                     ),
 
-                    leftTitles: const AxisTitles(
+                    leftTitles: AxisTitles(
                       sideTitles: SideTitles(
                         showTitles: true,
                         reservedSize: 45,
                         minIncluded: false,
                         maxIncluded: false,
+                        getTitlesWidget: (value, meta) {
+                          return Text(
+                            value.toStringAsFixed(1),
+                            style: const TextStyle(
+                              fontSize: 11,
+                            ),
+                          );
+                        },
                       ),
                     ),
+                  ),
+
+                  // Interactive measurement tooltips.
+                  lineTouchData: const LineTouchData(
+                    enabled: true,
                   ),
                 ),
               ),
@@ -331,51 +439,140 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Climate Monitor'),
+        title: Text(
+          tr(
+            'Мониторинг микроклимата',
+            'Climate Monitor',
+          ),
+          style: const TextStyle(
+            fontSize: 18,
+          ),
+        ),
+
+        // Language switch.
+        actions: [
+          const Icon(Icons.language),
+
+          const SizedBox(width: 8),
+
+          DropdownButton<String>(
+            value: isRussian ? 'RU' : 'EN',
+            underline: const SizedBox(),
+
+            items: const [
+              DropdownMenuItem(
+                value: 'RU',
+                child: Text('RU'),
+              ),
+              DropdownMenuItem(
+                value: 'EN',
+                child: Text('EN'),
+              ),
+            ],
+
+            onChanged: (value) {
+              if (value == null) return;
+
+              setState(() {
+                isRussian = value == 'RU';
+              });
+            },
+          ),
+
+          const SizedBox(width: 16),
+        ],
       ),
 
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // CSV import button.
           ElevatedButton.icon(
             onPressed: importCSV,
             icon: const Icon(Icons.upload_file),
-            label: const Text('Import CSV'),
+            label: Text(
+              tr(
+                'Импорт CSV',
+                'Import CSV',
+              ),
+            ),
           ),
 
           const SizedBox(height: 12),
 
-          Text(fileName),
+          // Selected file.
+          Text(
+            fileName ??
+                tr(
+                  'Файл не выбран',
+                  'No file selected',
+                ),
+          ),
 
-          Text('${timestamps.length} measurements'),
+          // Number of measurements.
+          Text(
+            tr(
+              'Количество измерений: '
+              '${timestamps.length}',
+              'Measurements: ${timestamps.length}',
+            ),
+          ),
+
+          if (skippedRows > 0)
+            Text(
+              tr(
+                'Пропущено некорректных строк: '
+                '$skippedRows',
+                'Invalid rows skipped: $skippedRows',
+              ),
+              style: const TextStyle(
+                color: Colors.red,
+              ),
+            ),
 
           const SizedBox(height: 20),
 
           if (temperature.isNotEmpty) ...[
-
-            // Graph 1: Air temperature.
+            // GRAPH 1: Air temperature.
             buildChart(
-              'Air temperature (°C)',
+              tr(
+                'Температура воздуха (°C)',
+                'Air temperature (°C)',
+              ),
               [
-                chartLine(temperature, Colors.orange),
+                chartLine(
+                  temperature,
+                  Colors.orange,
+                ),
               ],
             ),
 
             const SizedBox(height: 16),
 
-            // Graph 2: Relative air humidity.
+            // GRAPH 2: Relative air humidity.
             buildChart(
-              'Air humidity (%)',
+              tr(
+                'Относительная влажность воздуха (%)',
+                'Relative air humidity (%)',
+              ),
               [
-                chartLine(humidity, Colors.blue),
+                chartLine(
+                  humidity,
+                  Colors.blue,
+                ),
               ],
             ),
 
             const SizedBox(height: 16),
 
-            // Graph 3: Fresco temperature and dew point.
+            // GRAPH 3: Fresco temperature and dew point.
             buildChart(
-              'Fresco temperature and dew point (°C)',
+              tr(
+                'Температура поверхности фрески '
+                'и точка росы (°C)',
+                'Fresco surface temperature '
+                'and dew point (°C)',
+              ),
               [
                 chartLine(
                   frescoTemperature,
@@ -388,11 +585,17 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
               ],
               legends: [
                 legend(
-                  'Fresco temperature',
+                  tr(
+                    'Температура фрески',
+                    'Fresco temperature',
+                  ),
                   Colors.purple,
                 ),
                 legend(
-                  'Dew point',
+                  tr(
+                    'Точка росы',
+                    'Dew point',
+                  ),
                   Colors.teal,
                 ),
               ],
@@ -400,9 +603,14 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
 
             const SizedBox(height: 16),
 
-            // Graph 4: Temperature difference.
+            // GRAPH 4: Temperature difference.
             buildChart(
-              'Fresco temperature − Dew point (°C)',
+              tr(
+                'Разность температур: '
+                'фреска − точка росы (°C)',
+                'Temperature difference: '
+                'fresco − dew point (°C)',
+              ),
               [
                 chartLine(
                   temperatureDifference,
@@ -412,28 +620,101 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
               showZeroLine: true,
               legends: [
                 legend(
-                  'Temperature difference',
+                  tr(
+                    'Разность температур',
+                    'Temperature difference',
+                  ),
                   Colors.green,
                 ),
                 legend(
-                  'Condensation threshold',
+                  tr(
+                    'Порог конденсации',
+                    'Condensation threshold',
+                  ),
                   Colors.red,
                 ),
               ],
             ),
 
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
 
-            const Text(
-              'ΔT > 0°C: Surface above dew point.\n'
-              'ΔT = 0°C: Condensation threshold.\n'
-              'ΔT < 0°C: Condensation is possible.',
+            // Condensation explanation.
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment:
+                      CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      tr(
+                        'Оценка риска конденсации',
+                        'Condensation risk assessment',
+                      ),
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    Text(
+                      tr(
+                        'ΔT = Tфрески − Tточки росы',
+                        'ΔT = Tfresco − Tdew point',
+                      ),
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    Text(
+                      tr(
+                        'ΔT > 0°C: Температура поверхности '
+                        'выше точки росы.',
+                        'ΔT > 0°C: Surface temperature '
+                        'is above the dew point.',
+                      ),
+                      style: const TextStyle(
+                        color: Colors.green,
+                      ),
+                    ),
+
+                    const SizedBox(height: 8),
+
+                    Text(
+                      tr(
+                        'ΔT = 0°C: Порог конденсации.',
+                        'ΔT = 0°C: Condensation threshold.',
+                      ),
+                      style: const TextStyle(
+                        color: Colors.orange,
+                      ),
+                    ),
+
+                    const SizedBox(height: 8),
+
+                    Text(
+                      tr(
+                        'ΔT < 0°C: Возможна конденсация.',
+                        'ΔT < 0°C: Condensation is possible.',
+                      ),
+                      style: const TextStyle(
+                        color: Colors.red,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-
           ] else
-            const Center(
+            Center(
               child: Text(
-                'Import a CSV file to begin.',
+                tr(
+                  'Импортируйте CSV-файл '
+                  'для начала работы.',
+                  'Import a CSV file to begin.',
+                ),
               ),
             ),
         ],
