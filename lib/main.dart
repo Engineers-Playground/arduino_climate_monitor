@@ -36,12 +36,16 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
   String? fileName;
   int skippedRows = 0;
 
+  // Condensation thresholds.
+  static const double criticalThreshold = 3.0;
+  static const double condensationThreshold = 0.0;
+
   // Language translation.
   String tr(String russian, String english) {
     return isRussian ? russian : english;
   }
 
-  // Magnus formula.
+  // Dew point calculation using the Magnus formula.
   double calculateDewPoint(
     double temperature,
     double humidity,
@@ -58,7 +62,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     return (b * gamma) / (a - gamma);
   }
 
-  // Import CSV file.
+  // Import and process CSV file.
   Future<void> importCSV() async {
     try {
       final result = await FilePicker.platform.pickFiles(
@@ -123,7 +127,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
         final fresco =
             double.tryParse(columns[3].trim());
 
-        // Validate measurements.
+        // Validate CSV measurements.
         if (time == null ||
             temp == null ||
             hum == null ||
@@ -143,7 +147,8 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
 
         final dew = calculateDewPoint(temp, hum);
 
-        if (!dew.isFinite) {
+        if (!dew.isFinite ||
+            !(fresco - dew).isFinite) {
           invalidRows++;
           continue;
         }
@@ -168,7 +173,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
         );
       }
 
-      // Sort measurements by timestamp.
+      // Sort measurements chronologically.
       readings.sort(
         (a, b) => a.time.compareTo(b.time),
       );
@@ -191,7 +196,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
         temperatureDifference = [];
 
         for (final r in readings) {
-          // Convert elapsed time to minutes.
+          // Elapsed time in minutes.
           final x =
               r.time.difference(start).inMilliseconds /
                   60000;
@@ -239,7 +244,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     }
   }
 
-  // Create a graph line.
+  // Create a measurement line.
   LineChartBarData chartLine(
     List<FlSpot> data,
     Color color,
@@ -255,17 +260,37 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     );
   }
 
-  // Graph legend.
-  Widget legend(String name, Color color) {
+  // Create graph legend.
+  Widget legend(
+    String name,
+    Color color, {
+    bool dashed = false,
+  }) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 18,
-          height: 4,
-          color: color,
-        ),
+        if (dashed)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: List.generate(
+              3,
+              (index) => Container(
+                width: 5,
+                height: 3,
+                margin: const EdgeInsets.only(right: 2),
+                color: color,
+              ),
+            ),
+          )
+        else
+          Container(
+            width: 21,
+            height: 3,
+            color: color,
+          ),
+
         const SizedBox(width: 8),
+
         Flexible(
           child: Text(name),
         ),
@@ -278,7 +303,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     String title,
     List<LineChartBarData> lines, {
     List<Widget> legends = const [],
-    bool showZeroLine = false,
+    bool showThresholds = false,
   }) {
     final values = lines
         .expand((line) => line.spots)
@@ -288,10 +313,10 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     double minY = values.reduce(min);
     double maxY = values.reduce(max);
 
-    // Include zero in the condensation graph.
-    if (showZeroLine) {
-      minY = min(minY, 0.0);
-      maxY = max(maxY, 0.0);
+    // Keep both thresholds visible in Graph 4.
+    if (showThresholds) {
+      minY = min(minY, condensationThreshold);
+      maxY = max(maxY, criticalThreshold);
     }
 
     final padding =
@@ -345,20 +370,50 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                     show: true,
                   ),
 
-                  // Condensation threshold.
+                  // Critical and condensation thresholds.
                   extraLinesData: ExtraLinesData(
                     horizontalLines: [
-                      if (showZeroLine)
+                      // Black critical threshold: 3°C.
+                      if (showThresholds)
                         HorizontalLine(
-                          y: 0,
+                          y: criticalThreshold,
+                          color: Colors.black,
+                          strokeWidth: 2,
+                          dashArray: [6, 4],
+                          label: HorizontalLineLabel(
+                            show: true,
+                            alignment: Alignment.topRight,
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            labelResolver: (line) => '3°C',
+                          ),
+                        ),
+
+                      // Red condensation threshold: 0°C.
+                      if (showThresholds)
+                        HorizontalLine(
+                          y: condensationThreshold,
                           color: Colors.red,
                           strokeWidth: 2,
                           dashArray: [6, 4],
+                          label: HorizontalLineLabel(
+                            show: true,
+                            alignment: Alignment.topRight,
+                            style: const TextStyle(
+                              color: Colors.red,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            labelResolver: (line) => '0°C',
+                          ),
                         ),
                     ],
                   ),
 
-                  // Axis labels.
+                  // Graph axis labels.
                   titlesData: FlTitlesData(
                     topTitles: const AxisTitles(
                       sideTitles: SideTitles(
@@ -434,6 +489,84 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
     );
   }
 
+  // Condensation risk explanation.
+  Widget buildRiskExplanation() {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment:
+              CrossAxisAlignment.start,
+          children: [
+            Text(
+              tr(
+                'Оценка риска конденсации',
+                'Condensation risk assessment',
+              ),
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            Text(
+              tr(
+                'ΔT = Tфрески − Tточки росы',
+                'ΔT = Tfresco − Tdew point',
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // Above critical threshold.
+            Text(
+              tr(
+                'ΔT > 3°C: Выше критического порога.',
+                'ΔT > 3°C: Above the critical threshold.',
+              ),
+              style: const TextStyle(
+                color: Colors.green,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            // Critical zone.
+            Text(
+              tr(
+                '0°C < ΔT ≤ 3°C: Критическая зона. '
+                'Повышенный риск конденсации.',
+                '0°C < ΔT ≤ 3°C: Critical zone. '
+                'Increased condensation risk.',
+              ),
+              style: const TextStyle(
+                color: Colors.black,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            // Possible condensation.
+            Text(
+              tr(
+                'ΔT ≤ 0°C: Возможна конденсация.',
+                'ΔT ≤ 0°C: Condensation is possible.',
+              ),
+              style: const TextStyle(
+                color: Colors.red,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   // Main application interface.
   @override
   Widget build(BuildContext context) {
@@ -449,7 +582,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
           ),
         ),
 
-        // Language switch.
+        // Russian / English language switch.
         actions: [
           const Icon(Icons.language),
 
@@ -500,7 +633,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
 
           const SizedBox(height: 12),
 
-          // Selected file.
+          // Selected file name.
           Text(
             fileName ??
                 tr(
@@ -518,6 +651,7 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
             ),
           ),
 
+          // Invalid CSV rows.
           if (skippedRows > 0)
             Text(
               tr(
@@ -617,7 +751,10 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                   Colors.green,
                 ),
               ],
-              showZeroLine: true,
+
+              // Display both 3°C and 0°C thresholds.
+              showThresholds: true,
+
               legends: [
                 legend(
                   tr(
@@ -626,87 +763,32 @@ class _ClimateMonitorState extends State<ClimateMonitor> {
                   ),
                   Colors.green,
                 ),
+
                 legend(
                   tr(
-                    'Порог конденсации',
-                    'Condensation threshold',
+                    'Критический порог (3°C)',
+                    'Critical threshold (3°C)',
+                  ),
+                  Colors.black,
+                  dashed: true,
+                ),
+
+                legend(
+                  tr(
+                    'Порог конденсации (0°C)',
+                    'Condensation threshold (0°C)',
                   ),
                   Colors.red,
+                  dashed: true,
                 ),
               ],
             ),
 
             const SizedBox(height: 16),
 
-            // Condensation explanation.
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment:
-                      CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      tr(
-                        'Оценка риска конденсации',
-                        'Condensation risk assessment',
-                      ),
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+            // Condensation risk explanation.
+            buildRiskExplanation(),
 
-                    const SizedBox(height: 12),
-
-                    Text(
-                      tr(
-                        'ΔT = Tфрески − Tточки росы',
-                        'ΔT = Tfresco − Tdew point',
-                      ),
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    Text(
-                      tr(
-                        'ΔT > 0°C: Температура поверхности '
-                        'выше точки росы.',
-                        'ΔT > 0°C: Surface temperature '
-                        'is above the dew point.',
-                      ),
-                      style: const TextStyle(
-                        color: Colors.green,
-                      ),
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    Text(
-                      tr(
-                        'ΔT = 0°C: Порог конденсации.',
-                        'ΔT = 0°C: Condensation threshold.',
-                      ),
-                      style: const TextStyle(
-                        color: Colors.orange,
-                      ),
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    Text(
-                      tr(
-                        'ΔT < 0°C: Возможна конденсация.',
-                        'ΔT < 0°C: Condensation is possible.',
-                      ),
-                      style: const TextStyle(
-                        color: Colors.red,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
           ] else
             Center(
               child: Text(
